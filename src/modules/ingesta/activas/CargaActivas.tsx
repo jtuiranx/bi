@@ -12,6 +12,7 @@ import Tooltip from "@mui/material/Tooltip";
 import LinearProgress from "@mui/material/LinearProgress";
 import Skeleton from "@mui/material/Skeleton";
 import Chip from "@mui/material/Chip";
+import TextField from "@mui/material/TextField";
 import Dialog from "@mui/material/Dialog";
 import DialogTitle from "@mui/material/DialogTitle";
 import DialogContent from "@mui/material/DialogContent";
@@ -63,6 +64,8 @@ interface ArchivoEnBucket {
   filename: string;
   size: number;
   lastModified: string;
+  // Solo en activas/, tomada de carga_activas. null en cargas anteriores al campo.
+  fechaCorte?: string | null;
 }
 
 type Estado = "consultando" | "vacio" | "listo" | "subiendo" | "exito" | "error";
@@ -74,6 +77,7 @@ interface EstadoGasera {
   mensaje: string;
   hojas: string[];
   enBucket: ArchivoEnBucket | null;
+  fechaCorte: string; // "YYYY-MM-DD" o "" si no se ha elegido
 }
 
 const VACIO: EstadoGasera = {
@@ -83,6 +87,7 @@ const VACIO: EstadoGasera = {
   mensaje: "",
   hojas: [],
   enBucket: null,
+  fechaCorte: "",
 };
 
 // ── Período ──────────────────────────────────────────────────────────────────
@@ -101,6 +106,38 @@ const MESES = [
 
 const ANIO_ACTUAL = String(HOY.getFullYear());
 const MES_ACTUAL = String(HOY.getMonth() + 1).padStart(2, "0");
+
+// ── Fecha de corte ───────────────────────────────────────────────────────────
+// Día hasta el cual la gasera generó el reporte. Obligatoria, dentro del mes de
+// corte elegido y no futura. Cada gasera corta un día distinto: va por tarjeta.
+const hoyISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+function rangoDelMes(periodo: string): { min: string; max: string } {
+  const [anio, mes] = periodo.split("-").map(Number);
+  const ultimoDia = new Date(anio, mes, 0).getDate();
+  const fin = `${periodo}-${String(ultimoDia).padStart(2, "0")}`;
+  const hoy = hoyISO();
+  return { min: `${periodo}-01`, max: fin < hoy ? fin : hoy };
+}
+
+function errorFechaCorte(fecha: string, periodo: string): string | null {
+  if (!fecha) return "Indica la fecha de corte.";
+  if (!fecha.startsWith(`${periodo}-`)) {
+    const [anio, mes] = periodo.split("-");
+    const nombre = `${MESES[Number(mes) - 1].label.toLowerCase()} ${anio}`;
+    return `La fecha de corte debe estar dentro del mes de corte seleccionado (${nombre}).`;
+  }
+  if (fecha > hoyISO()) return "La fecha de corte no puede ser futura.";
+  return null;
+}
+
+const formatearDia = (fecha: string) => {
+  const [a, m, d] = fecha.split("-");
+  return `${Number(d)} ${MESES[Number(m) - 1].label.toLowerCase().slice(0, 3)} ${a}`;
+};
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 const getExtension = (nombre: string) => nombre.split(".").pop()?.toLowerCase() ?? "";
@@ -171,6 +208,7 @@ export default function CargaActivas() {
     setEstados((prev) => ({ ...prev, [cod]: { ...(prev[cod] ?? VACIO), ...parcial } }));
 
   const listos = ordenadas.filter((g) => est(g.cod).estado === "listo");
+  const sinFechaValida = listos.filter((g) => errorFechaCorte(est(g.cod).fechaCorte, periodo));
   const cargadas = ordenadas.filter((g) => est(g.cod).estado === "exito");
   const subiendo = ordenadas.some((g) => est(g.cod).estado === "subiendo");
 
@@ -236,7 +274,8 @@ export default function CargaActivas() {
       });
       return;
     }
-    actualizar(g.cod, { ...VACIO, estado: "listo", archivo });
+    // Si cambia el archivo, se conserva la fecha de corte ya elegida.
+    actualizar(g.cod, { ...VACIO, estado: "listo", archivo, fechaCorte: est(g.cod).fechaCorte });
 
     if (!EXTENSIONES_EXCEL.includes(ext)) return;
     // Solo los nombres de las hojas, sin leer las celdas: es rápido incluso con
@@ -267,12 +306,15 @@ export default function CargaActivas() {
     setConfirmar(false);
     let ok = 0;
     let fallos = 0;
+    if (sinFechaValida.length > 0) return;
     for (const g of listos) {
-      const archivo = est(g.cod).archivo!;
-      const nombre = nombreDestino(g.cod, periodo, getExtension(archivo.name));
+      const { archivo, fechaCorte } = est(g.cod);
+      const nombre = nombreDestino(g.cod, periodo, getExtension(archivo!.name));
       const formData = new FormData();
-      formData.append("file", new File([archivo], nombre, { type: archivo.type }));
+      formData.append("file", new File([archivo!], nombre, { type: archivo!.type }));
       formData.append("folder", carpetaDe(g.cod, periodo));
+      formData.append("fecha_corte", fechaCorte);
+      formData.append("nombre_original", archivo!.name);
       actualizar(g.cod, { estado: "subiendo", progreso: 0 });
       try {
         await apiClient.post("/archivos/upload", formData, {
@@ -284,7 +326,8 @@ export default function CargaActivas() {
         actualizar(g.cod, {
           ...VACIO,
           estado: "exito",
-          enBucket: { filename: nombre, size: archivo.size, lastModified: new Date().toISOString() },
+          enBucket: { filename: nombre, size: archivo!.size, lastModified: new Date().toISOString() },
+          fechaCorte,
         });
         ok++;
       } catch (err) {
@@ -297,6 +340,47 @@ export default function CargaActivas() {
       }
     }
     setResumen({ ok, fallos });
+  };
+
+  // ── Fecha de corte de una gasera ────────────────────────────────────────────
+  // Sin valor inicial: el usuario la toma del archivo o del correo de la gasera.
+  const campoFechaCorte = (g: Gasera, e: EstadoGasera) => {
+    const { min, max } = rangoDelMes(periodo);
+    const error = e.fechaCorte ? errorFechaCorte(e.fechaCorte, periodo) : null;
+    const detener = (ev: React.SyntheticEvent) => ev.stopPropagation();
+    return (
+      <TextField
+        type="date"
+        size="small"
+        label="Fecha de corte"
+        required
+        fullWidth
+        value={e.fechaCorte}
+        onChange={(ev) => actualizar(g.cod, { fechaCorte: ev.target.value })}
+        onClick={detener}
+        onKeyDown={detener}
+        onDragOver={detener}
+        onDrop={detener}
+        error={!!error}
+        helperText={
+          error ??
+          "Día hasta el cual la gasera generó el reporte de activas (suele estar en el nombre o el correo del archivo, p. ej. «corte 21 diciembre»)."
+        }
+        slotProps={{
+          inputLabel: { shrink: true },
+          htmlInput: { min, max },
+          formHelperText: { sx: { mx: 0, fontSize: "10px", lineHeight: 1.3, textAlign: "left" } },
+        }}
+        sx={{
+          mt: 1.2,
+          "& .MuiInputBase-root": { color: "white", fontSize: "12px", bgcolor: "rgba(0,0,0,0.15)" },
+          "& .MuiInputLabel-root": { color: "rgba(255,255,255,0.7)", fontSize: "12px" },
+          "& .MuiOutlinedInput-notchedOutline": { borderColor: "rgba(255,255,255,0.3)" },
+          "& .MuiFormHelperText-root:not(.Mui-error)": { color: "rgba(255,255,255,0.4)" },
+          "& input::-webkit-calendar-picker-indicator": { filter: "invert(1)", opacity: 0.6 },
+        }}
+      />
+    );
   };
 
   // ── Tarjeta de una gasera ───────────────────────────────────────────────────
@@ -374,9 +458,14 @@ export default function CargaActivas() {
               <Typography variant="caption" sx={{ color: "#5AE280", fontWeight: 600 }}>
                 Cargado
               </Typography>
+              {(e.fechaCorte || e.enBucket?.fechaCorte) && (
+                <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.75)" }}>
+                  Corte: {formatearDia((e.fechaCorte || e.enBucket?.fechaCorte)!)}
+                </Typography>
+              )}
               {e.enBucket && (
                 <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.4)", fontSize: "10px" }}>
-                  {formatearPeso(e.enBucket.size)} · {formatearFecha(e.enBucket.lastModified)}
+                  {formatearPeso(e.enBucket.size)} · subido {formatearFecha(e.enBucket.lastModified)}
                 </Typography>
               )}
               <Box display="flex" alignItems="center" gap={0.4} sx={{ color: "rgba(255,255,255,0.25)", mt: 0.3 }}>
@@ -429,6 +518,7 @@ export default function CargaActivas() {
                 {formatearPeso(e.archivo.size)}
                 {e.hojas.length > 1 ? ` · ${e.hojas.length} hojas (se envían todas)` : ""}
               </Typography>
+              {campoFechaCorte(g, e)}
             </>
           ) : (
             <>
@@ -633,6 +723,8 @@ export default function CargaActivas() {
                   : `${resumen.ok} archivo${resumen.ok !== 1 ? "s" : ""} enviado${resumen.ok !== 1 ? "s" : ""} al bucket.`
                 : listos.length === 0
                 ? "Suelta el archivo de activas en la tarjeta de cada gasera."
+                : sinFechaValida.length > 0
+                ? `Indica una fecha de corte válida para ${sinFechaValida.map((g) => g.nombre).join(", ")}.`
                 : ""}
             </Typography>
             <Box display="flex" gap={1}>
@@ -644,7 +736,7 @@ export default function CargaActivas() {
               <Button
                 variant="contained"
                 startIcon={<SendIcon />}
-                disabled={listos.length === 0 || subiendo}
+                disabled={listos.length === 0 || sinFechaValida.length > 0 || subiendo}
                 onClick={() => setConfirmar(true)}
                 sx={{
                   backgroundColor: "#00a72f",
@@ -694,6 +786,9 @@ export default function CargaActivas() {
                   </Typography>
                   <Typography variant="caption" sx={{ display: "block", color: "rgba(255,255,255,0.3)", fontSize: "10px", wordBreak: "break-all" }}>
                     → {carpetaDe(g.cod, periodo)}/{nombreDestino(g.cod, periodo, getExtension(e.archivo!.name))}
+                  </Typography>
+                  <Typography variant="caption" sx={{ display: "block", color: "#5AE280", mt: 0.3 }}>
+                    Fecha de corte: {formatearDia(e.fechaCorte)}
                   </Typography>
                 </Box>
               );
