@@ -55,7 +55,12 @@ export const claveRegistro = (
   r: Pick<DatosRegistro, "gaseraId" | "aseguradoraId" | "productoId" | "colectivo">
 ) => `${r.gaseraId}|${r.aseguradoraId}|${r.productoId}|${normalizar(r.colectivo)}`;
 
-export const describirRegistro = (r: RegistroMesColectivo) =>
+// Triada gasera|aseguradora|producto, para cruzar con las relaciones activas.
+export const claveTriada = (
+  r: Pick<DatosRegistro, "gaseraId" | "aseguradoraId" | "productoId">
+) => `${r.gaseraId}|${r.aseguradoraId}|${r.productoId}`;
+
+export const describirRegistro =(r: RegistroMesColectivo) =>
   `${r.gasera} · ${r.aseguradora} · ${r.producto} · ${r.colectivo} (${formatearMes(r.mes)})`;
 
 // En la carga masiva la API dice "registro N" (posición en el arreglo enviado,

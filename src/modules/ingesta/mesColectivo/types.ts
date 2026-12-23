@@ -5,12 +5,25 @@
 // Opción de una tabla maestra (distribuidora, aseguradora, producto).
 export type OpcionCatalogo = { id: number; nombre: string };
 
+// Relación (contrato) activa: la triada gasera + aseguradora + producto que
+// legaliza la operación. Solo estas triadas admiten colectivos.
+export type Relacion = {
+  id: number;
+  gaseraId: number;
+  gasera: string;
+  aseguradoraId: number;
+  aseguradora: string;
+  productoId: number;
+  producto: string;
+};
+
 // Valores permitidos en cada selector y en la carga masiva. Cada lista viene
 // ordenada por nombre.
 export type Catalogos = {
   gaseras: OpcionCatalogo[];
   aseguradoras: OpcionCatalogo[];
   productos: OpcionCatalogo[];
+  relaciones: Relacion[]; // solo activas
 };
 
 // Lo que se ENVÍA: gasera, aseguradora y producto viajan por id de la tabla
@@ -26,6 +39,7 @@ export type DatosRegistro = {
 // Lo que se RECIBE: los ids y además los nombres, para mostrar y exportar.
 export type RegistroMesColectivo = DatosRegistro & {
   id: number;
+  relacionId: number;
   gasera: string;
   aseguradora: string;
   producto: string;

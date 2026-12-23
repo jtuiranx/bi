@@ -41,6 +41,7 @@ import {
 } from "./api";
 import type { Catalogos, RegistroMesColectivo } from "./types";
 import {
+  claveTriada,
   describirRegistro,
   estadoHttp,
   exportarRegistros,
@@ -106,16 +107,24 @@ export default function MesColectivo() {
   }, [cargar]);
 
   // ── Filtros ──────────────────────────────────────────────────────────────────
+  // Filtros encadenados: cada selector solo ofrece lo que existe con los
+  // anteriores (gasera → aseguradora → producto).
   const opciones = useMemo(() => {
-    const unicos = (campo: keyof RegistroMesColectivo) =>
-      [...new Set(registros.map((r) => String(r[campo])))].sort();
+    const unicos = (lista: RegistroMesColectivo[], campo: "gasera" | "aseguradora" | "producto") =>
+      [...new Set(lista.map((r) => r[campo]))].sort((a, b) => a.localeCompare(b));
+    const deGasera = filtros.gasera
+      ? registros.filter((r) => r.gasera === filtros.gasera)
+      : registros;
+    const deAseguradora = filtros.aseguradora
+      ? deGasera.filter((r) => r.aseguradora === filtros.aseguradora)
+      : deGasera;
     return {
-      gaseras: unicos("gasera"),
-      aseguradoras: unicos("aseguradora"),
-      productos: unicos("producto"),
+      gaseras: unicos(registros, "gasera"),
+      aseguradoras: unicos(deGasera, "aseguradora"),
+      productos: unicos(deAseguradora, "producto"),
       anios: [...new Set(registros.map((r) => r.mes.slice(0, 4)))].sort().reverse(),
     };
-  }, [registros]);
+  }, [registros, filtros.gasera, filtros.aseguradora]);
 
   const filas = useMemo(() => {
     const texto = filtros.texto.trim().toUpperCase();
@@ -135,8 +144,32 @@ export default function MesColectivo() {
   const hayFiltros = Object.values(filtros).some((v) => v !== "");
 
   // Cambiar los filtros limpia la selección, para no borrar filas que ya no se ven.
+  // Si cambia la gasera o la aseguradora, se limpian los filtros que dependen
+  // de ella y ya no aplican.
   const cambiarFiltro = (campo: keyof Filtros, valor: string) => {
-    setFiltros((f) => ({ ...f, [campo]: valor }));
+    setFiltros((f) => {
+      const nuevo = { ...f, [campo]: valor };
+      if (campo === "gasera" || campo === "aseguradora") {
+        const base = registros.filter(
+          (r) =>
+            (!nuevo.gasera || r.gasera === nuevo.gasera) &&
+            (!nuevo.aseguradora || r.aseguradora === nuevo.aseguradora)
+        );
+        if (campo === "gasera" && nuevo.aseguradora && !base.length) {
+          nuevo.aseguradora = "";
+          nuevo.producto = "";
+        }
+        if (nuevo.producto && !registros.some(
+          (r) =>
+            (!nuevo.gasera || r.gasera === nuevo.gasera) &&
+            (!nuevo.aseguradora || r.aseguradora === nuevo.aseguradora) &&
+            r.producto === nuevo.producto
+        )) {
+          nuevo.producto = "";
+        }
+      }
+      return nuevo;
+    });
     setSeleccion(SELECCION_VACIA);
   };
   const limpiarFiltros = () => {
@@ -199,11 +232,36 @@ export default function MesColectivo() {
     }
   };
 
+  // Triadas con relación (contrato) activa. Un registro fuera de ellas se puede
+  // eliminar, pero no editar.
+  const relacionesActivas = useMemo(
+    () => new Set((catalogos?.relaciones ?? []).map(claveTriada)),
+    [catalogos]
+  );
+  const relacionInactiva = (r: RegistroMesColectivo) =>
+    !!catalogos && !relacionesActivas.has(claveTriada(r));
+
   // ── Columnas ─────────────────────────────────────────────────────────────────
   const columnas: GridColDef<RegistroMesColectivo>[] = [
     { field: "gasera", headerName: "Gasera", flex: 0.8, minWidth: 110 },
     { field: "aseguradora", headerName: "Aseguradora", flex: 0.8, minWidth: 115 },
-    { field: "producto", headerName: "Producto", flex: 1.5, minWidth: 190 },
+    {
+      field: "producto",
+      headerName: "Producto",
+      flex: 1.5,
+      minWidth: 190,
+      renderCell: ({ row }) =>
+        relacionInactiva(row) ? (
+          <Box display="flex" alignItems="center" gap={0.75} height="100%">
+            <Tooltip title="La relación (contrato) de esta combinación está inactiva">
+              <WarningAmberIcon sx={{ fontSize: 17, color: "#f59e0b" }} />
+            </Tooltip>
+            {row.producto}
+          </Box>
+        ) : (
+          row.producto
+        ),
+    },
     { field: "colectivo", headerName: "Colectivo", width: 110 },
     {
       field: "mes",
@@ -237,14 +295,23 @@ export default function MesColectivo() {
       align: "right",
       renderCell: ({ row }) => (
         <Box display="flex" alignItems="center" height="100%">
-          <Tooltip title="Modificar">
-            <IconButton
-              size="small"
-              aria-label={`Modificar colectivo ${row.colectivo}`}
-              onClick={() => setDialogo({ tipo: "registro", registro: row })}
-            >
-              <EditOutlinedIcon fontSize="small" />
-            </IconButton>
+          <Tooltip
+            title={
+              relacionInactiva(row)
+                ? "No se puede modificar: la relación (contrato) está inactiva"
+                : "Modificar"
+            }
+          >
+            <span>
+              <IconButton
+                size="small"
+                aria-label={`Modificar colectivo ${row.colectivo}`}
+                disabled={relacionInactiva(row)}
+                onClick={() => setDialogo({ tipo: "registro", registro: row })}
+              >
+                <EditOutlinedIcon fontSize="small" />
+              </IconButton>
+            </span>
           </Tooltip>
           <Tooltip title="Eliminar">
             <IconButton

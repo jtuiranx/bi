@@ -28,6 +28,7 @@ import type {
 } from "./types";
 import {
   claveRegistro,
+  claveTriada,
   descargarExcel,
   descargarPlantilla,
   estadoHttp,
@@ -71,6 +72,7 @@ function revisarFilas(
   const gaseras = indice(catalogos.gaseras);
   const aseguradoras = indice(catalogos.aseguradoras);
   const productos = indice(catalogos.productos);
+  const relaciones = new Map(catalogos.relaciones.map((r) => [claveTriada(r), r]));
   const existentes = new Map(registros.map((r) => [claveRegistro(r), r]));
   const vistas = new Map<string, number>();
 
@@ -90,6 +92,12 @@ function revisarFilas(
     const gaseraId = resolver(f.gasera, gaseras, "gasera");
     const aseguradoraId = resolver(f.aseguradora, aseguradoras, "aseguradora");
     const productoId = resolver(f.producto, productos, "producto");
+    const relacion = relaciones.get(claveTriada({ gaseraId, aseguradoraId, productoId }));
+    if (gaseraId && aseguradoraId && productoId && !relacion) {
+      errores.push(
+        `La combinación ${f.gasera} · ${f.aseguradora} · ${f.producto} no tiene una relación (contrato) activa`
+      );
+    }
     if (!f.colectivo) errores.push("Falta colectivo");
     else if (f.colectivo.length > 50) errores.push("Colectivo de más de 50 caracteres");
     if (!f.mes) {

@@ -20,7 +20,13 @@ import type {
   OpcionCatalogo,
   RegistroMesColectivo,
 } from "./types";
-import { MESES, claveRegistro, describirRegistro, mensajeError } from "./utils";
+import {
+  MESES,
+  claveRegistro,
+  claveTriada,
+  describirRegistro,
+  mensajeError,
+} from "./utils";
 import { useIsMobile } from "../../../shared/hooks/useIsMobile";
 import { dialogPaperSx } from "./estilos";
 
@@ -35,6 +41,12 @@ type Props = {
 };
 
 const idTexto = (id?: number) => (id === undefined ? "" : String(id));
+
+// Quita repetidos por id y ordena por nombre.
+const unicas = (lista: OpcionCatalogo[]) =>
+  [...new Map(lista.map((o) => [o.id, o])).values()].sort((a, b) =>
+    a.nombre.localeCompare(b.nombre)
+  );
 
 export function DialogRegistro({
   registro,
@@ -65,6 +77,48 @@ export function DialogRegistro({
     return Array.from({ length: final - inicio + 1 }, (_, i) => String(final - i));
   }, [registros]);
 
+  // ── Selectores encadenados por las relaciones (contratos) activas ──────────
+  const { relaciones } = catalogos;
+  const opcionesGasera = useMemo(
+    () => unicas(relaciones.map((r) => ({ id: r.gaseraId, nombre: r.gasera }))),
+    [relaciones]
+  );
+  const aseguradorasDe = (g: string) =>
+    unicas(
+      relaciones
+        .filter((r) => String(r.gaseraId) === g)
+        .map((r) => ({ id: r.aseguradoraId, nombre: r.aseguradora }))
+    );
+  const productosDe = (g: string, a: string) =>
+    unicas(
+      relaciones
+        .filter((r) => String(r.gaseraId) === g && String(r.aseguradoraId) === a)
+        .map((r) => ({ id: r.productoId, nombre: r.producto }))
+    );
+  const opcionesAseguradora = gasera ? aseguradorasDe(gasera) : [];
+  const opcionesProducto = gasera && aseguradora ? productosDe(gasera, aseguradora) : [];
+
+  // Si solo hay una opción, se elige sola.
+  const unicaOpcion = (lista: { id: number }[]) =>
+    lista.length === 1 ? String(lista[0].id) : "";
+
+  const elegirGasera = (g: string) => {
+    setGasera(g);
+    const asegs = aseguradorasDe(g);
+    const a = asegs.some((o) => String(o.id) === aseguradora) ? aseguradora : unicaOpcion(asegs);
+    elegirAseguradora(a, g);
+  };
+  const elegirAseguradora = (a: string, g = gasera) => {
+    setAseguradora(a);
+    const prods = a ? productosDe(g, a) : [];
+    setProducto((p) => (prods.some((o) => String(o.id) === p) ? p : unicaOpcion(prods)));
+  };
+
+  // Un registro cuya relación se desactivó se puede eliminar, pero no editar.
+  const relacionInactiva =
+    !!registro &&
+    !relaciones.some((r) => claveTriada(r) === claveTriada(registro));
+
   const datos: DatosRegistro = {
     gaseraId: Number(gasera),
     aseguradoraId: Number(aseguradora),
@@ -73,6 +127,7 @@ export function DialogRegistro({
     mes: anio && mes ? `${anio}-${mes}` : "",
   };
   const completo =
+    !relacionInactiva &&
     gasera !== "" && aseguradora !== "" && producto !== "" && datos.colectivo !== "" && datos.mes !== "";
 
   const duplicado = completo
@@ -108,16 +163,19 @@ export function DialogRegistro({
     label: string,
     valor: string,
     setValor: (v: string) => void,
-    opciones: { value: string; label: string }[]
+    opciones: { value: string; label: string }[],
+    ayuda?: string
   ) => (
     <TextField
       select
       size="small"
       label={label}
-      value={valor}
+      value={opciones.some((o) => o.value === valor) ? valor : ""}
       onChange={(e) => setValor(e.target.value)}
       fullWidth
       required
+      disabled={relacionInactiva || opciones.length === 0}
+      helperText={ayuda}
     >
       {opciones.map((o) => (
         <MenuItem key={o.value} value={o.value}>
@@ -165,10 +223,35 @@ export function DialogRegistro({
               pt: 1,
             }}
           >
-            {campo("Gasera", gasera, setGasera, deCatalogo(catalogos.gaseras))}
-            {campo("Aseguradora", aseguradora, setAseguradora, deCatalogo(catalogos.aseguradoras))}
+            {campo(
+              "Gasera",
+              gasera,
+              elegirGasera,
+              relacionInactiva
+                ? [{ value: gasera, label: registro!.gasera }]
+                : deCatalogo(opcionesGasera)
+            )}
+            {campo(
+              "Aseguradora",
+              aseguradora,
+              (a) => elegirAseguradora(a),
+              relacionInactiva
+                ? [{ value: aseguradora, label: registro!.aseguradora }]
+                : deCatalogo(opcionesAseguradora),
+              !gasera ? "Elige primero la gasera." : undefined
+            )}
             <Box sx={{ gridColumn: { sm: "1 / -1" } }}>
-              {campo("Producto", producto, setProducto, deCatalogo(catalogos.productos))}
+              {campo(
+                "Producto",
+                producto,
+                setProducto,
+                relacionInactiva
+                  ? [{ value: producto, label: registro!.producto }]
+                  : deCatalogo(opcionesProducto),
+                !gasera || !aseguradora
+                  ? "Solo aparecen los productos con relación (contrato) activa."
+                  : undefined
+              )}
             </Box>
             <Box sx={{ gridColumn: { sm: "1 / -1" } }}>
               <TextField
@@ -179,7 +262,7 @@ export function DialogRegistro({
                 helperText="Código del colectivo, por ejemplo 8007."
                 fullWidth
                 required
-                autoFocus={!registro}
+                disabled={relacionInactiva}
                 slotProps={{ htmlInput: { maxLength: 50, inputMode: "numeric" } }}
               />
             </Box>
@@ -192,6 +275,13 @@ export function DialogRegistro({
             )}
           </Box>
 
+          {relacionInactiva && (
+            <Alert severity="warning" variant="outlined" sx={{ mt: 2.5 }}>
+              La relación (contrato) {registro!.gasera} · {registro!.aseguradora} ·{" "}
+              {registro!.producto} está inactiva: este registro no se puede modificar,
+              solo eliminar.
+            </Alert>
+          )}
           {duplicado && (
             <Alert severity="warning" variant="outlined" sx={{ mt: 2.5 }}>
               Ya existe este colectivo: {describirRegistro(duplicado)}. Modifica ese
