@@ -31,6 +31,11 @@ export const COMPONENTES_REGISTRO: ComponenteDef[] = [
     cargar: () => import("../ingesta/mesColectivo/MesColectivo"),
   },
   {
+    id: "carga-activas",
+    label: "Carga de Activas",
+    cargar: () => import("../ingesta/activas/CargaActivas"),
+  },
+  {
     id: "admin-usuarios",
     label: "Usuarios y contraseñas",
     cargar: () => import("../admin/components/UsuariosAdmin"),
